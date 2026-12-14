@@ -3,15 +3,41 @@
 
 // Var and events
 
+// BEAM arcade cabinet (https://github.com/Mercantec-GHC/BEAM) launches games in an iframe with ?arcade=1.
+var ARCADE = new URLSearchParams(window.location.search).get("arcade") === "1"
+var IN_FRAME = window.self !== window.top
+
 function openFullscreen() {
+  if (IN_FRAME) return
   let elem = document.body 
+  let request
   if (elem.requestFullscreen) {
-    elem.requestFullscreen();
+    request = elem.requestFullscreen();
   } else if (elem.webkitRequestFullscreen) { /* Safari */
-    elem.webkitRequestFullscreen();
+    request = elem.webkitRequestFullscreen();
   } else if (elem.msRequestFullscreen) { /* IE11 */
-    elem.msRequestFullscreen();
+    request = elem.msRequestFullscreen();
   }
+  if (request && request.catch) request.catch(function() {})
+}
+
+function closeFullscreen() {
+  if (!document.fullscreenElement && !document.webkitFullscreenElement) return
+  if (document.exitFullscreen) {
+    document.exitFullscreen().catch(function() {});
+  } else if (document.webkitExitFullscreen) { /* Safari */
+    document.webkitExitFullscreen();
+  }
+}
+
+function exitGame() {
+	if (IN_FRAME) {
+		// BEAM returns to its game selector when F8 is pressed inside the game's window.
+		window.dispatchEvent(new KeyboardEvent("keydown", { key: "F8", code: "F8", keyCode: 119, bubbles: true, cancelable: true }))
+		return
+	}
+	closeFullscreen()
+	window.close()
 }
 
 var canvas = document.getElementById("myCanvas")
@@ -91,6 +117,24 @@ var KeyBoard2 = {
 
 var Gamepads = [];
 
+var KnownGamepads = [
+    "Wireless Gamepad (Vendor: 057e Product: 2006)",
+    "Wireless Gamepad (Vendor: 057e Product: 2007)",
+    "Xbox 360 Controller (XInput STANDARD GAMEPAD)",
+    "Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)",
+    "Joy-Con (L)",
+    "Joy-Con (R)",
+    "Pro Controller"
+];
+
+// Start/pause button on controllers without the browser's "standard" mapping, such as the
+// BEAM cabinet sticks (7 buttons: index 0 = jump, 1 = boost, 6 = start).
+var GENERIC_START_BUTTON = 6;
+
+function getPads() {
+    return navigator.getGamepads ? navigator.getGamepads() : [];
+}
+
 function Gamepad(id) {
     this.Id = id;
     this.Down = false;
@@ -99,8 +143,34 @@ function Gamepad(id) {
     this.Up = false;
     this.Start = false;
     this.Buttons = [false, false, false, false, false, false];
+    this.UpdateGeneric = function(pad) {
+        var pressed = function(index) { return !!(pad.buttons[index] && pad.buttons[index].pressed) };
+        var standard = pad.mapping === "standard";
+        var x = pad.axes[0] || 0;
+        var y = pad.axes[1] || 0;
+        this.Up = y < -0.5 || (standard && pressed(12));
+        this.Down = y > 0.5 || (standard && pressed(13));
+        this.Left = x < -0.5 || (standard && pressed(14));
+        this.Right = x > 0.5 || (standard && pressed(15));
+        this.Start = standard ? pressed(8) || pressed(9) : pressed(GENERIC_START_BUTTON);
+        for (var b = 0; b < this.Buttons.length; b++) {
+            this.Buttons[b] = pressed(b);
+        }
+    };
     this.Update = function() {
         if (this.Id != "keyboard" && this.Id != "keyboard2") {
+            var pad = getPads()[this.Id];
+            if (!pad) {
+                this.Up = this.Down = this.Left = this.Right = this.Start = false;
+                for (var b = 0; b < this.Buttons.length; b++) {
+                    this.Buttons[b] = false;
+                }
+                return;
+            }
+            if (KnownGamepads.indexOf(pad.id) === -1) {
+                this.UpdateGeneric(pad);
+                return;
+            }
             if (navigator.getGamepads()[this.Id].id == "Wireless Gamepad (Vendor: 057e Product: 2006)") { //Joy-Con L
                 if (navigator.getGamepads()[this.Id].axes[9] == -1) {
                     this.Up = true;
@@ -556,23 +626,40 @@ function Gamepad(id) {
     };
 }
 
+var connectedPads = null
+
+function connectedPadKey() {
+    var pads = getPads()
+    var key = ""
+    for (var p = 0; p < pads.length; p++) {
+        if (pads[p]) key += p + ","
+    }
+    return key
+}
+
 function GamepadUpdate() {
+    // Reassign players whenever a controller is plugged in or removed.
+    if (connectedPadKey() !== connectedPads) {
+        GamepadConnect()
+    }
     if (Gamepads.length > 0) {
         Gamepads[0].Update()
     }
     if (Gamepads.length > 1) {
         Gamepads[1].Update()
     }
+    MenuInput()
 }
 
 function GamepadConnect() {
     Gamepads = []
 	
+    var pads = getPads()
 
-    for (i = 0; i < navigator.getGamepads().length; i++) {
-        if (navigator.getGamepads()[i] != null) {
-            if (navigator.getGamepads()[i].id != "Wireless Gamepad (Vendor: 057e Product: 2009)") {
-                console.log(i + ": " + navigator.getGamepads()[i].id)
+    for (i = 0; i < pads.length; i++) {
+        if (pads[i] != null) {
+            if (pads[i].id != "Wireless Gamepad (Vendor: 057e Product: 2009)") {
+                console.log(i + ": " + pads[i].id)
                 Gamepads.push(Controller = new Gamepad(i))
                 //players.push(P1 = new component(50, 50, "white", canvas.width / 2, canvas.height - 70))
             }
@@ -587,6 +674,40 @@ function GamepadConnect() {
         Gamepads.push(Controller = new Gamepad("keyboard2"))
         //players.push(P1 = new component(50, 50, "white", canvas.width / 2, canvas.height - 70))
     }
+    connectedPads = connectedPadKey()
+}
+
+var menuInputPrevious = null
+
+// Lets controllers (e.g. the BEAM arcade sticks) drive the menus. Any player may navigate.
+function MenuInput() {
+	var state = { up: false, down: false, confirm: false, start: false }
+	for (var p = 0; p < Gamepads.length; p++) {
+		if (typeof Gamepads[p].Id !== "number") continue
+		state.up = state.up || Gamepads[p].Up
+		state.down = state.down || Gamepads[p].Down
+		state.confirm = state.confirm || Gamepads[p].Buttons[0]
+		state.start = state.start || Gamepads[p].Start
+	}
+	var previous = menuInputPrevious
+	menuInputPrevious = state
+	// Ignore buttons already held when polling begins, such as the one that launched the game.
+	if (!previous) return
+	var pressed = function(name) { return state[name] && !previous[name] }
+
+	if (!started) {
+		if (pressed("confirm") || pressed("start")) start()
+	} else if (menuActive) {
+		if (pressed("up")) changeOption("up")
+		else if (pressed("down")) changeOption("down")
+		else if (pressed("confirm") || pressed("start")) select()
+	} else if (paused) {
+		if (pressed("up") || pressed("down")) changePause()
+		else if (pressed("confirm")) pauseSelect()
+		else if (pressed("start")) togglePause()
+	} else if (gameRunning && !dead && pressed("start")) {
+		togglePause()
+	}
 }
 
 function sound(src) {
@@ -598,7 +719,9 @@ function sound(src) {
 	this.sound.volume = 0.2
     document.body.appendChild(this.sound);
     this.play = function(){
-        this.sound.play();
+        // Browsers may block audio until the player has interacted with the page.
+        var playing = this.sound.play();
+        if (playing && playing.catch) playing.catch(function() {});
     }
     this.stop = function(){
         this.sound.pause();
@@ -608,6 +731,8 @@ function sound(src) {
 var dead = false
 var paused = false
 var gameRunning = false
+var started = false
+var menuActive = false
 
 
 var selection = 0
@@ -651,7 +776,10 @@ var MenuMusic = new sound("Ketsa_-_10_-_A_Waiting_Game.mp3")
 
 
 
+var heldKeys = {}
+
 function keyDownHandler(e) {
+	heldKeys[e.keyCode] = true
 	if(e.keyCode == 32) {
 		if (gameRunning) {
 			SpacePressed = true
@@ -702,6 +830,9 @@ function keyDownHandler(e) {
 }
 
 function keyUpHandler(e) {
+	// Skip releases of keys pressed before this page listened, e.g. the Enter that launched it in BEAM.
+	if (e.keyCode != 27 && !heldKeys[e.keyCode]) return
+	heldKeys[e.keyCode] = false
 	if(e.keyCode == 32) {
 		if (gameRunning && !paused) {
 			SpacePressed = false
@@ -821,6 +952,7 @@ function option3() {
 function GameStart() {
 	document.removeEventListener("click", GameStart)
 	clearInterval(menu)
+	menuActive = false
 	gameRunning = true
 	score = 0
 	game = setInterval(draw, 10)
@@ -916,11 +1048,11 @@ function select() {
 		GameStart()
 	} else if (selection === 1 && !dead) {
 		clearInterval(menu)
+		menuActive = false
 		setInterval(credits, 10)
 		setTimeout(function reset() {location.reload(true)}, 7000)
 	} else if (selection === 2 && !dead) {
-		closeFullscreen()
-		close()
+		exitGame()
 	}
 }
 
@@ -1192,7 +1324,8 @@ function draw() {
 	
 	GameOver()
 	
-	if (!document.hasFocus()) {
+	// The cabinet has no mouse to give focus back, so only pause on focus loss outside arcade mode.
+	if (!ARCADE && !document.hasFocus()) {
 		togglePause()
 	}
 }
@@ -1628,7 +1761,7 @@ function clickMe() {
 	ctx.font = "70px 'Press Start 2P', cursive";
 	ctx.fillStyle = "hsl(" + color + ", 100%, 50%)";
 	ctx.textAlign = "center";
-	ctx.fillText("Click to start", canvas.width/2, canvas.height/2);
+	ctx.fillText("Press any button to start", canvas.width/2, canvas.height/2);
 	
 	color++
 	if (color == 360) {
@@ -1649,24 +1782,40 @@ var controllers
 
 canvas.height = window.innerHeight
 
-var press = setInterval(clickMe, 10)
+var press
+
+function introKey(e) {
+	if (!e.repeat) start()
+}
 
 function start() {
+	if (started) return
+	started = true
 	clearInterval(press)
 	canvas.height = 1080
 	document.body.style = "background-color: #83FFFB;"
 	canvas.style = "background-color: #83FFFB;"
 	document.removeEventListener("click", start)
+	document.removeEventListener("keydown", introKey)
 	openFullscreen()
 	
-	GamepadConnect()
 	menu = setInterval(drawMenu, 10);
+	menuActive = true
 	MenuMusic.play()
-	controllers = setInterval(GamepadUpdate, 10)
 	document.addEventListener("click", GameStart, false)
 	document.addEventListener("keydown", keyDownHandler, false)
 	document.addEventListener("keyup", keyUpHandler, false)
 	
+}
+
+controllers = setInterval(GamepadUpdate, 10)
+
+// The cabinet player already chose this game in BEAM, so go straight to the menu.
+if (ARCADE) {
+	start()
+} else {
+	press = setInterval(clickMe, 10)
+	document.addEventListener("keydown", introKey, false)
 }
 
 

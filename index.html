@@ -8,7 +8,12 @@
     <style>
     	* { padding: 0; margin: 0; }
     	canvas { background: #83fffb; display: block; margin: 0 auto; }
+    	@font-face {
+    		font-family: 'Press Start 2P';
+    		src: url('fonts/press-start-2p.ttf') format('truetype');
+    	}
     </style>
+    <link rel="preload" href="fonts/press-start-2p.ttf" as="font" type="font/ttf" crossorigin>
 </head>
 <body id="body" style="background: #83fffb;">
 <style>
@@ -19,9 +24,6 @@
 </style>
 <canvas id="myCanvas" width="1920" height="974" style="background: #83fffb; height: 100%; width: 100%"></canvas>
 
-<link href="https://fonts.googleapis.com/css?family=Press+Start+2P" rel="stylesheet">
-
-<script type="text/javascript" src="http://code.jquery.com/jquery-1.10.1.min.js"></script>
 <script src="Script.js">
 </script>
 
